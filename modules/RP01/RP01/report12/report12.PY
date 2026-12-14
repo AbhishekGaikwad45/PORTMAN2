@@ -422,6 +422,7 @@ def load_data() -> pd.DataFrame:
                     AND poa.cargo_key = c.cargo_name
                 LEFT JOIN vessel_cargo vc
                     ON UPPER(TRIM(vc.cargo_name)) = UPPER(TRIM(c.cargo_name))
+                WHERE UPPER(TRIM(h.operation_type)) = 'IMPORT'
 
                 UNION ALL
 
@@ -454,6 +455,7 @@ def load_data() -> pd.DataFrame:
                     AND poa.cargo_key = UPPER(TRIM(e.cargo_name))
                 LEFT JOIN vessel_cargo vc
                     ON UPPER(TRIM(vc.cargo_name)) = UPPER(TRIM(e.cargo_name))
+                WHERE UPPER(TRIM(h.operation_type)) = 'EXPORT'
             """)
 
             live_rows = cur.fetchall()
