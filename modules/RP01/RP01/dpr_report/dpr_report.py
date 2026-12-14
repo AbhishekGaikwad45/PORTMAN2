@@ -214,6 +214,7 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
             cat1 = row['category1'] or cg_info.get('cargo_sub_category') or cg_info.get('cargo_category') or ''
             cargo_type = row['cargo'] or cg_info.get('cargo_category') or cg_info.get('cargo_sub_category') or ''
 
+            importer_val = (row['importer'] or row['company'] or '').strip()
             key = ('hist', row['id'])
             seen_keys.add(key)
 
@@ -223,7 +224,7 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
                 'month_jnpt': row['month_jnpt'],
                 'vcn_no': row['vcn_no'],
                 'vessel_name': row['vessel_name'],
-                'company': row['company'],
+                'company': importer_val,
                 'payment_by': row['payment_by'],
                 'category0': cat0,
                 'category1': cat1,
@@ -237,7 +238,7 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
                 'type': row['type'],
                 'vessel_agent': row['vessel_agent'],
                 'remarks': row['remarks'],
-                'importer': row['importer'],
+                'importer': importer_val,
                 'fin_year': row['fin_year'],
                 'sort_dt': _parse_dt(row['op_start']) or datetime.min,
             })
@@ -339,25 +340,26 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
             else:
                 g['actual_qty'] += q
 
-        # Pre-cache consigners by id and by vcn_id
+        # Pre-cache consigners by (op_type, vcn_id, id) and by vcn_id
         cur.execute("""
-            SELECT id, vcn_id, consigner_name, importer_name, cargo_name, unload_terminal, quantity
+            SELECT 'Import' AS op_type, id, vcn_id, consigner_name, importer_name, cargo_name, unload_terminal, quantity
             FROM vcn_consigners
             UNION ALL
-            SELECT id, vcn_id, consigner_name, importer_name, cargo_name, unload_terminal, quantity
+            SELECT 'Export' AS op_type, id, vcn_id, consigner_name, importer_name, cargo_name, unload_terminal, quantity
             FROM vcn_export_cargo_declaration;
         """)
-        consigners_by_id = {}
+        consigners_by_key = {}
+        consigners_by_vcn_pid = {}
         consigners_by_vcn = {}
+        consigners_by_vcn_all = {}
         for cr in cur.fetchall():
-            consigners_by_id[cr['id']] = cr
-            consigners_by_vcn.setdefault(cr['vcn_id'], []).append(cr)
-
-        live_ldud_vcns = set()
+            consigners_by_key[(cr['op_type'], cr['vcn_id'], cr['id'])] = cr
+            consigners_by_vcn_pid[(cr['vcn_id'], cr['id'])] = cr
+            consigners_by_vcn.setdefault((cr['op_type'], cr['vcn_id']), []).append(cr)
+            consigners_by_vcn_all.setdefault(cr['vcn_id'], []).append(cr)
 
         for lr in live_parcel_rows:
             d = dict(lr)
-            live_ldud_vcns.add(d['vcn_id'])
 
             vcn_no = (d['vcn_no'] or '').strip()
             vessel_name = (d['vessel_name'] or '').strip()
@@ -367,39 +369,57 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
             # Extract only the number from VCN Doc from vessel creation (e.g. 'VCN-2627-269' -> 269, 'VCN-2627-001' -> 1)
             doc_sl = _extract_doc_sl(d.get('vcn_doc_num'))
 
-            # Consigner / Importer resolution
-            cargo_name = d['po_cargo_name'] or ''
-            term_val = d['po_terminal_name'] or ''
-            company = ''
-            importer = ''
+            # Consigner (Company / Importer) & Payment party resolution
+            op_type_key = 'Export' if (d.get('type') or '').strip().lower() == 'export' else 'Import'
+            cargo_name = (d['po_cargo_name'] or '').strip()
+            term_val = (d['po_terminal_name'] or '').strip()
+            consigners_list = []
+            payers_list = []
 
             pids = [int(x) for x in str(d.get('parcel_ids') or '').split(',') if x.strip().isdigit()]
             for pid in pids:
-                if pid in consigners_by_id:
-                    c_info = consigners_by_id[pid]
-                    company = c_info.get('consigner_name') or company
-                    importer = c_info.get('importer_name') or importer
+                c_info = (
+                    consigners_by_key.get((op_type_key, d['vcn_id'], pid))
+                    or consigners_by_vcn_pid.get((d['vcn_id'], pid))
+                )
+                if c_info:
+                    cname = (c_info.get('consigner_name') or '').strip()
+                    pname = (c_info.get('importer_name') or '').strip()
+                    if cname and cname not in consigners_list:
+                        consigners_list.append(cname)
+                    if pname and pname not in payers_list:
+                        payers_list.append(pname)
                     if not cargo_name:
-                        cargo_name = c_info.get('cargo_name') or ''
+                        cargo_name = (c_info.get('cargo_name') or '').strip()
                     if not term_val:
-                        term_val = c_info.get('unload_terminal') or ''
-                    break
+                        term_val = (c_info.get('unload_terminal') or '').strip()
 
-            if not company and d['vcn_id'] in consigners_by_vcn:
-                for vc in consigners_by_vcn[d['vcn_id']]:
-                    if not cargo_name or vc.get('cargo_name', '').strip().lower() == cargo_name.strip().lower():
-                        company = vc.get('consigner_name') or company
-                        importer = vc.get('importer_name') or importer
+            if not consigners_list and not payers_list:
+                vcn_cands = (
+                    consigners_by_vcn.get((op_type_key, d['vcn_id']))
+                    or consigners_by_vcn_all.get(d['vcn_id'])
+                    or []
+                )
+                for vc in vcn_cands:
+                    if not cargo_name or (vc.get('cargo_name') or '').strip().lower() == cargo_name.lower():
+                        cname = (vc.get('consigner_name') or '').strip()
+                        pname = (vc.get('importer_name') or '').strip()
+                        if cname and cname not in consigners_list:
+                            consigners_list.append(cname)
+                        if pname and pname not in payers_list:
+                            payers_list.append(pname)
                         if not term_val:
-                            term_val = vc.get('unload_terminal') or ''
+                            term_val = (vc.get('unload_terminal') or '').strip()
                         break
 
-            # Payment party: Vessel Call Screen party (NEVER fallback to vessel agent!)
+            # In VCN01: consigner_name is "Consignee" (Company / Importer),
+            # and importer_name is "Payment will be made by" (NEVER fallback to vessel agent!).
+            importer = ', '.join(consigners_list)
+            company = importer
             payment_by = (
-                (d.get('customer_name') or '').strip()
+                ', '.join(payers_list)
+                or (d.get('customer_name') or '').strip()
                 or (d.get('importer_exporter_name') or '').strip()
-                or company
-                or importer
                 or ''
             )
 
@@ -422,6 +442,8 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
             if matching_months:
                 for m_jsw in matching_months:
                     grp = po_logs_by_month[(p_id, m_jsw)]
+                    if not grp.get('min_start'):
+                        continue
                     fy = _calc_fin_year(dt_jnpt or grp['min_start'])
                     if fin_year and fy != fin_year:
                         continue
@@ -463,8 +485,13 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
                         'sort_dt': grp['min_start'] or dt_jnpt or datetime.min,
                     })
             else:
-                # No equipment logs yet: single row based on parcel op dates
-                dt_jsw = _parse_dt(d['po_start'] or d['discharge_commenced'] or cast_off_raw or d['doc_date'])
+                # No equipment logs yet: single row based on parcel op dates.
+                # Skip vessels/parcels whose discharge start time is not present.
+                op_start_dt = _parse_dt(d['po_start'] or d['discharge_commenced'])
+                if not op_start_dt:
+                    continue
+
+                dt_jsw = op_start_dt
                 m_jsw = _calc_month_label(dt_jsw)
                 fy = _calc_fin_year(dt_jnpt or dt_jsw)
                 if fin_year and fy != fin_year:
@@ -485,7 +512,7 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
                     'category1': cat1,
                     'cargo': cargo_type,
                     'cargo1': cargo_name,
-                    'op_start': _format_display_dt(d['po_start'] or d['discharge_commenced']),
+                    'op_start': _format_display_dt(op_start_dt),
                     'op_comp': _format_display_dt(d['po_end'] or d['discharge_completed']),
                     'unloading_terminal': term_val,
                     'quantity': round(po_qty, 3),
@@ -497,113 +524,6 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
                     'fin_year': fy,
                     'sort_dt': dt_jsw or dt_jnpt or datetime.min,
                 })
-
-        # B. For vessel calls without LDUD operations yet, load declared parcels directly
-        cur.execute("""
-            SELECT 
-                v.id AS vcn_id,
-                COALESCE(v.via_number, v.vcn_doc_num) AS vcn_no,
-                v.vcn_doc_num,
-                v.vessel_master_doc,
-                v.vessel_name,
-                COALESCE(v.vessel_agent_name, '') AS vessel_agent,
-                COALESCE(v.vessel_run_type, '') AS overseas_coastal,
-                COALESCE(v.operation_type, '') AS type,
-                COALESCE(v.remarks, '') AS vcn_remarks,
-                COALESCE(v.customer_name, '') AS customer_name,
-                COALESCE(v.importer_exporter_name, '') AS importer_exporter_name,
-                v.doc_date
-            FROM vcn_header v
-            WHERE COALESCE(v.doc_status, '') != 'Cancelled'
-            ORDER BY v.id DESC;
-        """)
-        all_live_vcns = cur.fetchall()
-
-        for av in all_live_vcns:
-            v_id = av.get('vcn_id') or av.get('id')
-            if v_id in live_ldud_vcns:
-                continue
-
-            vcn_consigners = consigners_by_vcn.get(v_id, [])
-            dt_base = _parse_dt(av['doc_date'])
-            m_jsw = _calc_month_label(dt_base)
-            m_jnpt = _calc_month_label(dt_base)
-            fy = _calc_fin_year(dt_base)
-
-            if fin_year and fy != fin_year:
-                continue
-
-            vcn_no = (av['vcn_no'] or '').strip()
-            vessel_name = (av['vessel_name'] or '').strip()
-
-            # Extract only the number from VCN Doc from vessel creation (e.g. 'VCN-2627-269' -> 269, 'VCN-2627-001' -> 1)
-            doc_sl = _extract_doc_sl(av.get('vcn_doc_num'))
-
-            # Payment party: NEVER vessel agent!
-            payment_by = (av.get('customer_name') or '').strip() or (av.get('importer_exporter_name') or '').strip()
-
-            if not vcn_consigners:
-                # Vessel with no parcel records declared yet
-                records.append({
-                    'source': 'live_declared',
-                    'doc_sl': doc_sl,
-                    'month_jsw': m_jsw,
-                    'month_jnpt': m_jnpt,
-                    'vcn_no': vcn_no,
-                    'vessel_name': vessel_name,
-                    'company': '',
-                    'payment_by': payment_by,
-                    'category0': '',
-                    'category1': '',
-                    'cargo': '',
-                    'cargo1': '',
-                    'op_start': '',
-                    'op_comp': '',
-                    'unloading_terminal': '',
-                    'quantity': 0.0,
-                    'overseas_coastal': av['overseas_coastal'],
-                    'type': av['type'],
-                    'vessel_agent': av['vessel_agent'],
-                    'remarks': av['vcn_remarks'],
-                    'importer': '',
-                    'fin_year': fy,
-                    'sort_dt': dt_base or datetime.min,
-                })
-            else:
-                for cr in vcn_consigners:
-                    c_name = cr.get('cargo_name') or ''
-                    cg_info = cargo_map.get(c_name.strip().lower(), {})
-                    cat0 = cg_info.get('cargo_sub_category_2') or cg_info.get('cargo_category_2') or cg_info.get('cargo_category') or ''
-                    cat1 = cg_info.get('cargo_sub_category') or cg_info.get('cargo_category') or ''
-                    cargo_type = cg_info.get('cargo_category') or cg_info.get('cargo_sub_category') or ''
-                    q_val = _safe_float(cr.get('quantity'))
-                    cr_party = cr.get('consigner_name') or cr.get('importer_name') or ''
-
-                    records.append({
-                        'source': 'live_declared',
-                        'doc_sl': doc_sl,
-                        'month_jsw': m_jsw,
-                        'month_jnpt': m_jnpt,
-                        'vcn_no': vcn_no,
-                        'vessel_name': vessel_name,
-                        'company': cr.get('consigner_name') or '',
-                        'payment_by': payment_by or cr_party,
-                        'category0': cat0,
-                        'category1': cat1,
-                        'cargo': cargo_type,
-                        'cargo1': c_name,
-                        'op_start': '',
-                        'op_comp': '',
-                        'unloading_terminal': cr.get('unload_terminal') or '',
-                        'quantity': round(q_val, 3),
-                        'overseas_coastal': av['overseas_coastal'],
-                        'type': av['type'],
-                        'vessel_agent': av['vessel_agent'],
-                        'remarks': av['vcn_remarks'],
-                        'importer': cr.get('importer_name') or '',
-                        'fin_year': fy,
-                        'sort_dt': dt_base or datetime.min,
-                    })
 
     finally:
         conn.close()
@@ -779,6 +699,8 @@ def dpr_report_meta():
         """)
         for r in cur.fetchall():
             op_start = r['start_dt'] or r['discharge_commenced']
+            if not _parse_dt(op_start):
+                continue
             cast_off = r['cast_off_datetime']
             dt_jsw = _parse_dt(op_start or cast_off or r['doc_date'])
             dt_jnpt = _parse_dt(cast_off or op_start or r['doc_date'])
