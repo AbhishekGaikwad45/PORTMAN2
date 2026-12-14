@@ -498,7 +498,7 @@ def report1_export_excel():
     ws['I3'].fill = yellow
     if report.get('source') == 'live':
         ws['H4'] = 'Note :'
-        ws['I4'] = 'PROVISIONAL (live, not yet reconciled)'
+        ws['I4'] = '-'
         ws['I4'].font = Font(bold=True, color='CC0000')
 
     r = 5
