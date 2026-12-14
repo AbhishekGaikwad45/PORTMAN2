@@ -643,7 +643,7 @@ def compute_report(df: pd.DataFrame, month: str):
     for_month_df = df[df["fy_month_idx"] == month_idx]
     upto_month_df = df[df["fy_month_idx"] <= month_idx]
 
-    # most-recent-FY-first, matching the physical Appendix-3 form
+    # most-recent-FY-first, limited to current FY + last 1 prior FY (Appendix-3 format)
     years_with_data = sorted(
         [
             yr for yr in all_years
@@ -651,7 +651,7 @@ def compute_report(df: pd.DataFrame, month: str):
             or not upto_month_df[upto_month_df["fin_year"] == yr].empty
         ],
         reverse=True,
-    )
+    )[:2]
 
     pivot_for_cat = for_month_df.groupby(["category_norm", "fin_year", "flow"])["quantity"].sum()
     pivot_for_sub = for_month_df.groupby(["category_norm", "cargo_norm", "fin_year", "flow"])["quantity"].sum()
