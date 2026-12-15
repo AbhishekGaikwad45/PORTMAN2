@@ -473,7 +473,7 @@ def fetch_all_dpr_records(fin_year=None, month=None, mode='ALL', terminal='ALL')
                         'cargo': cargo_type,
                         'cargo1': cargo_name,
                         'op_start': _format_display_dt(grp['min_start']),
-                        'op_comp': _format_display_dt(grp['max_end']),
+                        'op_comp': _format_display_dt(d['po_end'] or d['discharge_completed']),
                         'unloading_terminal': term_val,
                         'quantity': round(final_qty, 3),
                         'overseas_coastal': d['overseas_coastal'],
