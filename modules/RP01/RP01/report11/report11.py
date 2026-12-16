@@ -225,29 +225,72 @@ def _fetch_live_rows(cur):
     if not raw:
         return []
 
-    # Aggregate working time once per vessel call.
+    # Aggregate working time once per vessel call:
+    # Operation Start (Minimum) to Operation Completion (Maximum) across all parcels
+    # of the vessel in LUEU (ldud_parcel_ops.start_dt / end_dt, falling back to
+    # non-deleted, non-shortclose lueu_parcel_log timestamps when parcel times are blank).
     ldud_ids = list({r["ldud_id"] for r in raw if r.get("ldud_id") is not None})
     working_by_ldud = {}
     if ldud_ids:
         cur.execute("""
-            SELECT
-                ldud_id,
-                MIN(NULLIF(TRIM(start_dt), '')::timestamp) AS first_start,
-                MAX(NULLIF(TRIM(end_dt), '')::timestamp) AS last_end
+            SELECT id, ldud_id, start_dt, end_dt
             FROM ldud_parcel_ops
             WHERE ldud_id = ANY(%s)
-              AND NULLIF(TRIM(start_dt), '') IS NOT NULL
-              AND NULLIF(TRIM(end_dt), '') IS NOT NULL
-            GROUP BY ldud_id
         """, (ldud_ids,))
+        parcel_rows = cur.fetchall() or []
 
-        for w in cur.fetchall():
-            first_start = w["first_start"]
-            last_end = w["last_end"]
-            if first_start and last_end and last_end > first_start:
-                working_by_ldud[w["ldud_id"]] = (
-                    last_end - first_start
-                ).total_seconds() / 86400.0
+        po_ids = [p["id"] for p in parcel_rows if p.get("id") is not None]
+        log_bounds = {}
+        if po_ids:
+            cur.execute("""
+                SELECT parcel_op_id, entry_date, from_time, to_time, is_shortclose, remarks
+                FROM lueu_parcel_log
+                WHERE parcel_op_id = ANY(%s)
+                  AND COALESCE(is_deleted, FALSE) = FALSE
+            """, (po_ids,))
+            for lr in (cur.fetchall() or []):
+                is_sc = bool(lr.get("is_shortclose")) or ("short" in str(lr.get("remarks") or "").lower())
+                if is_sc:
+                    continue
+                d_part = str(lr.get("entry_date") or "").strip()[:10]
+                if not d_part:
+                    continue
+                f_str = str(lr.get("from_time") or "").strip()
+                t_str = str(lr.get("to_time") or "").strip()
+                s_dt = _parse_ts(f"{d_part} {f_str}") if f_str else None
+                e_dt = _parse_ts(f"{d_part} {t_str}") if t_str else None
+                if s_dt and e_dt and e_dt < s_dt:
+                    e_dt = e_dt + timedelta(days=1)
+                pid = lr["parcel_op_id"]
+                b = log_bounds.setdefault(pid, {"min_start": None, "max_end": None})
+                if s_dt and (b["min_start"] is None or s_dt < b["min_start"]):
+                    b["min_start"] = s_dt
+                if e_dt and (b["max_end"] is None or e_dt > b["max_end"]):
+                    b["max_end"] = e_dt
+
+        vessel_times = {}
+        for p in parcel_rows:
+            lid = p.get("ldud_id")
+            if lid is None:
+                continue
+            pid = p.get("id")
+            lb = log_bounds.get(pid, {})
+            p_start = _parse_ts(p.get("start_dt")) or lb.get("min_start")
+            p_end = _parse_ts(p.get("end_dt")) or lb.get("max_end")
+            vt = vessel_times.setdefault(lid, {"starts": [], "ends": []})
+            if p_start:
+                vt["starts"].append(p_start)
+            if p_end:
+                vt["ends"].append(p_end)
+
+        for lid, vt in vessel_times.items():
+            if vt["starts"] and vt["ends"]:
+                first_start = min(vt["starts"])
+                last_end = max(vt["ends"])
+                if last_end > first_start:
+                    working_by_ldud[lid] = (
+                        last_end - first_start
+                    ).total_seconds() / 86400.0
 
     # Pre-Berthing Delays for Non-Port (Agent) and original Port (Port) for Section B & C
     vcn_ids = list({r["vcn_id"] for r in raw if r.get("vcn_id") is not None})
@@ -592,7 +635,10 @@ def load_data() -> pd.DataFrame:
                 inward_movement,
                 outward_movement,
                 non_working_port,
-                non_working_non_port
+                non_working_non_port,
+                ops_commenced,
+                cargo_completion,
+                working_time
             FROM mis_vessel_master
             WHERE fin_year IS NOT NULL
               AND month IS NOT NULL
@@ -607,6 +653,12 @@ def load_data() -> pd.DataFrame:
                 r["waiting_port_bc"] = r.get("waiting_port", 0.0)
             if "waiting_non_port_bc" not in r:
                 r["waiting_non_port_bc"] = r.get("waiting_non_port", 0.0)
+            ops_start = _parse_ts(r.get("ops_commenced"))
+            ops_end = _parse_ts(r.get("cargo_completion"))
+            if ops_start and ops_end and ops_end > ops_start:
+                r["working_time"] = (ops_end - ops_start).total_seconds() / 86400.0
+            else:
+                r["working_time"] = float(r.get("working_time") or 0.0)
 
         # 2. LIVE rows: classify dynamically using vessel_cargo master table category fields
         live_rows = _fetch_live_rows(cur)
@@ -686,6 +738,10 @@ def compute_section_a_month(df, fin_year, month_idx):
         sub = m[(m["broad_category"] == category) & (m["direction"] == direction)]
         return round(float(sub["quantity"].sum()), 3)
 
+    def working_hours(category, direction):
+        sub = m[(m["broad_category"] == category) & (m["direction"] == direction)]
+        return round(float(sub["working_time"].sum()) * 24, 3)
+
     a = {
         "Vessel Discharge (Including Restow)": 0.0,
         "Vessel Load (Including Restow)": 0.0,
@@ -718,6 +774,8 @@ def compute_section_a_month(df, fin_year, month_idx):
         "Break Bulk traffic - Export": tonnes("BREAK BULK", "Export"),
         "Liquid - Import": tonnes("LIQUID", "Import"),
         "Liquid - Export": tonnes("LIQUID", "Export"),
+        "Liquid - Import Working Hours": working_hours("LIQUID", "Import"),
+        "Liquid - Export Working Hours": working_hours("LIQUID", "Export"),
     }
     return a
 
@@ -734,6 +792,10 @@ def compute_section_a_fy(df, fin_year):
     def tonnes(category, direction):
         sub = m[(m["broad_category"] == category) & (m["direction"] == direction)]
         return round(float(sub["quantity"].sum()), 3)
+
+    def working_hours(category, direction):
+        sub = m[(m["broad_category"] == category) & (m["direction"] == direction)]
+        return round(float(sub["working_time"].sum()) * 24, 3)
 
     total_days = sum(days_in_month(fin_year, idx) for idx in range(12))
 
@@ -769,6 +831,8 @@ def compute_section_a_fy(df, fin_year):
         "Break Bulk traffic - Export": tonnes("BREAK BULK", "Export"),
         "Liquid - Import": tonnes("LIQUID", "Import"),
         "Liquid - Export": tonnes("LIQUID", "Export"),
+        "Liquid - Import Working Hours": working_hours("LIQUID", "Import"),
+        "Liquid - Export Working Hours": working_hours("LIQUID", "Export"),
     }
     return a
 
@@ -1149,6 +1213,8 @@ def report11_api_export():
             ("Break Bulk traffic - Export", "Tonnes", "0.000"),
             ("Liquid - Import", "Tonnes", "0.000"),
             ("Liquid - Export", "Tonnes", "0.000"),
+            ("Liquid - Import Working Hours", "Hrs", "0.000"),
+            ("Liquid - Export Working Hours", "Hrs", "0.000"),
         ]
         for sr, (label, unit, fmt) in enumerate(a_rows, start=1):
             values = [a_list[i][label] for i in range(12)]
