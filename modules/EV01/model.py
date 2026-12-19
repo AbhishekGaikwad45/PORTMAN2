@@ -410,6 +410,21 @@ def close_to_other_terminal(ev_id, terminal_name):
     conn.close()
 
 
+def restore_from_other_terminal(ev_id):
+    """Return a vessel closed as moved to another terminal to the EV01 list."""
+    conn = get_db()
+    cur = get_cursor(conn)
+    cur.execute(
+        "UPDATE expected_vessels SET terminal_name=NULL, doc_status='Pending' "
+        "WHERE id=%s AND doc_status=%s RETURNING id",
+        [ev_id, _MOVED]
+    )
+    restored = cur.fetchone()
+    conn.commit()
+    conn.close()
+    return bool(restored)
+
+
 def mark_moved_to_vcn(ev_id, vcn_id):
     """Once moved to a VCN the expected-vessel row is removed from EV01 —
     the vessel now lives in Vessel Call Number, not the expected list."""

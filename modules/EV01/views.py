@@ -120,6 +120,19 @@ def move_to_terminal(ev_id):
     return jsonify({'success': True, 'terminal_name': terminal})
 
 
+@bp.route('/api/module/EV01/restore_from_terminal/<int:ev_id>', methods=['POST'])
+@login_required
+def restore_from_terminal(ev_id):
+    if not session.get('is_admin'):
+        return jsonify({'error': 'Admin access required'}), 403
+    ev = model.get_by_id(ev_id)
+    if not ev:
+        return jsonify({'error': 'Record not found'}), 404
+    if not model.restore_from_other_terminal(ev_id):
+        return jsonify({'error': 'Only vessels in Moved to Other Terminal can be restored'}), 400
+    return jsonify({'success': True})
+
+
 @bp.route('/api/module/EV01/move_to_vcn/<int:ev_id>', methods=['POST'])
 @login_required
 def move_to_vcn(ev_id):

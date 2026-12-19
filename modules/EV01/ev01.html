@@ -238,14 +238,25 @@
             <thead><tr style="text-align:left;color:#64748b;border-bottom:1px solid #e2e8f0;">
                 <th style="padding:4px 8px;">Vessel</th><th style="padding:4px 8px;">VIA No.</th>
                 <th style="padding:4px 8px;">Cargo</th><th style="padding:4px 8px;">Moved to Terminal</th>
-                <th style="padding:4px 8px;">ETA</th></tr></thead>
+                <th style="padding:4px 8px;">ETA</th>${IS_ADMIN ? '<th style="padding:4px 8px;">Action</th>' : ''}</tr></thead>
             <tbody>` + rows.map(r => `<tr style="border-bottom:1px solid #f1f5f9;">
                 <td style="padding:4px 8px;">${r.vessel_name || ''}</td>
                 <td style="padding:4px 8px;">${r.via_number || ''}</td>
                 <td style="padding:4px 8px;">${r.cargo_name || ''}</td>
                 <td style="padding:4px 8px;">${r.terminal_name || ''}</td>
-                <td style="padding:4px 8px;">${fmt(r.eta)}</td></tr>`).join('') + `</tbody></table>`;
+                <td style="padding:4px 8px;">${fmt(r.eta)}</td>${IS_ADMIN ? `<td style="padding:4px 8px;"><button type="button" onclick="restoreMovedVessel(${r.id})" class="btn btn-save" style="padding:3px 8px;">Send back</button></td>` : ''}</tr>`).join('') + `</tbody></table>`;
     }
+
+    async function restoreMovedVessel(id) {
+        if (!confirm('Send this vessel back to the EV 01 vessel list?')) return;
+        const res = await fetch(`/api/module/EV01/restore_from_terminal/${id}`, {method: 'POST'});
+        const result = await res.json();
+        if (!res.ok) { alert('Error: ' + (result.error || 'Unable to restore vessel')); return; }
+        table.setData('/api/module/EV01/data');
+        loadMovedVessels();
+    }
+
+    const IS_ADMIN = {{ 'true' if session.get('is_admin') else 'false' }};
 
     const permissions = {
         can_edit:   {{ permissions.can_edit|default(0) }},
