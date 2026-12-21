@@ -13,6 +13,7 @@
     <button class="tab-btn" onclick="showTab('permissions')">Module Permissions</button>
     <button class="tab-btn" onclick="showTab('config')">Module Config</button>
     <button class="tab-btn" onclick="showTab('vessels')">Reopen to Draft</button>
+    <button class="tab-btn" onclick="showTab('ev01sendback')">Send Back BPCL to EV01</button>
     <button class="tab-btn" onclick="showTab('gst')">GST Config</button>
     <button class="tab-btn" onclick="showTab('services')">Services</button>
     <button class="tab-btn" onclick="showTab('sap')">SAP Config</button>
@@ -153,6 +154,32 @@
                 </tr>
             </thead>
             <tbody id="reopenBody"></tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Send Back BPCL to EV01 Tab -->
+<div id="ev01sendback-tab" class="tab-content">
+    <div class="admin-section">
+        <h3>Moved to Other Terminal <span id="adminMovedCount" style="color:#718096;font-weight:400;font-size:13px;"></span></h3>
+        <p style="font-size:13px;color:#718096;margin:0 0 12px;">
+            Expected vessels closed as Moved to Other Terminal (BPCL / other terminal) in EV01. Click <strong>Send back</strong> to return a vessel to the active EV01 list.
+        </p>
+        <div class="toolbar">
+            <button class="btn btn-save" onclick="loadMovedEv01List()">&#8635; Refresh</button>
+        </div>
+        <table class="admin-table" id="adminMovedTable">
+            <thead>
+                <tr>
+                    <th>Vessel</th>
+                    <th>VIA No.</th>
+                    <th>Cargo</th>
+                    <th>Moved to Terminal</th>
+                    <th>ETA</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody id="adminMovedBody"></tbody>
         </table>
     </div>
 </div>
@@ -698,7 +725,7 @@
 </div>
 
 <style>
-.admin-tabs { display: flex; gap: 5px; margin-bottom: 15px; }
+.admin-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 15px; }
 .tab-btn { padding: 8px 16px; border: none; background: #e2e8f0; cursor: pointer; border-radius: 4px 4px 0 0; }
 .tab-btn.active { background: #4299e1; color: white; }
 .tab-content { display: none; }
@@ -856,6 +883,7 @@ function showTab(tab) {
     document.querySelector(`[onclick*="showTab('${tab}')"]`).classList.add('active');
     document.getElementById(`${tab}-tab`).classList.add('active');
     if (tab === 'vessels') loadReopenList();
+    if (tab === 'ev01sendback') loadMovedEv01List();
     if (tab === 'gst') loadGstConfig();
     if (tab === 'services') loadServiceConfig();
     if (tab === 'sap') loadSapConfig();
@@ -1728,6 +1756,43 @@ async function submitReopen() {
     } finally {
         btn.disabled = false; btn.textContent = 'Send Back to Draft';
     }
+}
+
+// ── EV01 Moved to Other Terminal (Admin Send Back) ───────────────────────────
+async function loadMovedEv01List() {
+    const tbody = document.getElementById('adminMovedBody');
+    const cntEl = document.getElementById('adminMovedCount');
+    if (!tbody) return;
+    try {
+        const res = await fetch('/admin/api/ev01/moved-to-terminal');
+        const rows = await res.json();
+        if (cntEl) cntEl.textContent = `(${rows.length})`;
+        if (!rows.length) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#718096;padding:16px;">No vessels currently moved to another terminal.</td></tr>';
+            return;
+        }
+        const fmt = v => v ? new Date(v).toLocaleString('en-GB', {day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
+        tbody.innerHTML = rows.map(r => `
+            <tr>
+                <td>${r.vessel_name || ''}</td>
+                <td>${r.via_number || ''}</td>
+                <td>${r.cargo_name || ''}</td>
+                <td>${r.terminal_name || ''}</td>
+                <td>${fmt(r.eta)}</td>
+                <td><button type="button" class="btn btn-save" onclick="restoreMovedEv01Vessel(${r.id})">Send back</button></td>
+            </tr>
+        `).join('');
+    } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#c53030;padding:16px;">Failed to load moved vessels.</td></tr>';
+    }
+}
+
+async function restoreMovedEv01Vessel(id) {
+    if (!confirm('Send this vessel back to the EV 01 vessel list?')) return;
+    const res = await fetch(`/admin/api/ev01/restore/${id}`, {method: 'POST'});
+    const result = await res.json();
+    if (!res.ok) { alert('Error: ' + (result.error || 'Unable to restore vessel')); return; }
+    loadMovedEv01List();
 }
 
 // ── Mail Tab ─────────────────────────────────────────────────────────────────
