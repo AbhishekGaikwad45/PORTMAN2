@@ -910,6 +910,27 @@ def approval_proof(log_id):
                      download_name=row['proof_filename'] or ('proof-%d.jpg' % log_id))
 
 
+# ── EV01 Moved to Other Terminal (Admin Send-Back) ───────────────────────────
+
+@bp.route('/api/ev01/moved-to-terminal')
+@admin_required
+def admin_ev01_moved_to_terminal():
+    from modules.EV01 import model as ev01_model
+    return jsonify(ev01_model.get_moved_to_terminal())
+
+
+@bp.route('/api/ev01/restore/<int:ev_id>', methods=['POST'])
+@admin_required
+def admin_ev01_restore_from_terminal(ev_id):
+    from modules.EV01 import model as ev01_model
+    ev = ev01_model.get_by_id(ev_id)
+    if not ev:
+        return jsonify({'error': 'Record not found'}), 404
+    if not ev01_model.restore_from_other_terminal(ev_id):
+        return jsonify({'error': 'Only vessels in Moved to Other Terminal can be restored'}), 400
+    return jsonify({'success': True})
+
+
 @bp.route('/api/aud-config')
 @admin_required
 def get_aud_config():
