@@ -22,12 +22,21 @@ def _code():
     return request.blueprint or MODULE_CODE
 
 
+def get_perms(code=None):
+    """Return user permissions for the active service module, granting full access to admins."""
+    if session.get('is_admin'):
+        return {'can_read': 1, 'can_add': 1, 'can_edit': 1, 'can_delete': 1}
+    return get_user_permissions(session['user_id'], code or _code())
+
+
 def index():
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
     code = _code()
-    perms = get_user_permissions(session['user_id'], code)
+    perms = get_perms(code)
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
     page = int(request.args.get('page', 1))
     source_type = request.args.get('source_type')
     service_type_id = request.args.get('service_type_id', type=int)
@@ -61,6 +70,8 @@ def get_data():
     """Get paginated service records (AJAX)"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return jsonify({'error': 'No permission'}), 403
 
     page = request.args.get('page', 1, type=int)
     source_type = request.args.get('source_type')
@@ -80,6 +91,8 @@ def get_service_types():
     """Get service types that have custom fields configured"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return jsonify({'error': 'No permission'}), 403
 
     data = model.get_service_types_with_fields()
     return jsonify({'data': data})
@@ -89,6 +102,8 @@ def get_fields(service_type_id):
     """Get field definitions for a service type"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return jsonify({'error': 'No permission'}), 403
 
     fields = model.get_field_definitions(service_type_id)
     return jsonify({'data': fields})
@@ -98,6 +113,8 @@ def get_record(record_id):
     """Get a service record with its field values"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return jsonify({'error': 'No permission'}), 403
 
     header, values = model.get_service_record_by_id(record_id)
     if not header:
@@ -112,7 +129,7 @@ def save():
         return jsonify({'success': False, 'error': 'Not logged in'})
 
     code = _code()
-    perms = get_user_permissions(session['user_id'], code)
+    perms = get_perms(code)
     data = request.json
 
     if data.get('id') and not perms['can_edit']:
@@ -196,7 +213,7 @@ def delete():
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': 'Not logged in'})
 
-    perms = get_user_permissions(session['user_id'], _code())
+    perms = get_perms()
     if not perms['can_delete']:
         return jsonify({'success': False, 'error': 'No delete permission'})
 
@@ -245,6 +262,8 @@ def get_customer_options(customer_type):
     """Get customer or agent list for primary source selection"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return jsonify({'error': 'No permission'}), 403
 
     conn = get_db()
     cur = get_cursor(conn)
@@ -266,6 +285,8 @@ def get_source_options(source_type):
     """Get optional VCN reference options"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return jsonify({'error': 'No permission'}), 403
 
     conn = get_db()
     cur = get_cursor(conn)
