@@ -7,6 +7,7 @@ import gsp_client
 
 bp = Blueprint('FCN01', __name__, template_folder='.')
 MODULE_CODE = 'FCN01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
 
 
 def login_required(f):
@@ -24,6 +25,13 @@ def get_perms():
     return get_user_permissions(session.get('user_id'), MODULE_CODE)
 
 
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
+
+
 @bp.route('/module/FCN01/')
 @login_required
 def view():
@@ -36,6 +44,8 @@ def view():
 @bp.route('/api/module/FCN01/data')
 @login_required
 def get_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 20))
     data, total = model.get_credit_notes(page, size)
@@ -45,6 +55,8 @@ def get_data():
 @bp.route('/api/module/FCN01/detail/<int:cn_id>')
 @login_required
 def get_detail(cn_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     header, lines = model.get_credit_note(cn_id)
     if not header:
         return jsonify({'error': 'Not found'}), 404
@@ -55,12 +67,14 @@ def get_detail(cn_id):
 @login_required
 def save():
     perms = get_perms()
-    data = request.json
+    data = request.json or {}
     is_new = not data.get('id')
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
     if is_new and not perms.get('can_add'):
-        return jsonify({'error': 'No permission to add'}), 403
+        return _deny_json(include_success=True)
     if not is_new and not perms.get('can_edit'):
-        return jsonify({'error': 'No permission to edit'}), 403
+        return _deny_json(include_success=True)
     cn_id = model.save_credit_note(data, session.get('username'))
     return jsonify({'success': True, 'id': cn_id})
 
@@ -69,8 +83,8 @@ def save():
 @login_required
 def save_line():
     perms = get_perms()
-    if not perms.get('can_edit') and not perms.get('can_add'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or (not perms.get('can_edit') and not perms.get('can_add')):
+        return _deny_json(include_success=True)
     data = request.json
     line_id = model.save_credit_note_line(data)
     return jsonify({'success': True, 'id': line_id})
@@ -80,9 +94,9 @@ def save_line():
 @login_required
 def delete():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission to delete'}), 403
-    model.delete_credit_note(request.json.get('id'))
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
+    model.delete_credit_note((request.json or {}).get('id'))
     return jsonify({'success': True})
 
 
@@ -90,15 +104,17 @@ def delete():
 @login_required
 def delete_line():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission to delete'}), 403
-    model.delete_credit_note_line(request.json.get('id'))
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
+    model.delete_credit_note_line((request.json or {}).get('id'))
     return jsonify({'success': True})
 
 
 @bp.route('/api/module/FCN01/invoices')
 @login_required
 def get_invoices():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     return jsonify(model.get_invoices_for_dropdown())
 
 
@@ -109,8 +125,8 @@ def get_invoices():
 def generate_irn():
     """Generate IRN for a credit note via IRP e-invoice API"""
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'success': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
 
     cn_id = request.json.get('id')
     header, lines = model.get_credit_note(cn_id)

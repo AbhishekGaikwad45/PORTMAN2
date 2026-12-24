@@ -7,6 +7,13 @@ import va_utils
 
 bp = Blueprint('VCUM01', __name__, template_folder='.')
 MODULE_CODE = 'VCUM01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
 
 def login_required(f):
     @wraps(f)
@@ -32,6 +39,8 @@ def view():
 @bp.route('/api/module/VCUM01/data')
 @login_required
 def get_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 20))
     data, total = model.get_data(page, size)
@@ -47,11 +56,13 @@ def get_all():
 def save():
     perms = get_perms()
     data = request.json
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
     is_new = not data.get('id')
     if is_new and not perms.get('can_add'):
-        return jsonify({'error': 'No permission to add'}), 403
+        return _deny_json(include_success=True)
     if not is_new and not perms.get('can_edit'):
-        return jsonify({'error': 'No permission to edit'}), 403
+        return _deny_json(include_success=True)
     row_id = model.save_data(data)
     return jsonify({'success': True, 'id': row_id})
 
@@ -59,8 +70,8 @@ def save():
 @login_required
 def delete():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission to delete'}), 403
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
     model.delete_data(request.json.get('id'))
     return jsonify({'success': True})
 
@@ -78,6 +89,8 @@ CSV_FIELD_MAP = {
 @bp.route('/api/module/VCUM01/template')
 @login_required
 def download_template():
+    if not get_perms().get('can_read'):
+        return render_template('no_access.html'), 403
     si = io.StringIO()
     writer = csv.writer(si)
     writer.writerow(list(CSV_FIELD_MAP))
@@ -88,8 +101,8 @@ def download_template():
 @login_required
 def bulk_upload():
     perms = get_perms()
-    if not perms.get('can_add'):
-        return jsonify({'error': 'No permission to add'}), 403
+    if not perms.get('can_read') or not perms.get('can_add'):
+        return _deny_json(include_success=True)
     file = request.files.get('file')
     if not file:
         return jsonify({'error': 'No file uploaded'}), 400
@@ -109,15 +122,22 @@ PARTY_TYPE = 'Customer'
 @bp.route('/api/module/VCUM01/virtual-accounts/<int:party_id>')
 @login_required
 def get_va(party_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     return jsonify(va_utils.get_va_list(PARTY_TYPE, party_id))
 
 @bp.route('/api/module/VCUM01/virtual-accounts/save', methods=['POST'])
 @login_required
 def save_va():
     perms = get_perms()
-    if not perms.get('can_edit') and not perms.get('can_add'):
-        return jsonify({'error': 'No permission'}), 403
-    data = request.json
+    data = request.json or {}
+    is_new = not data.get('id')
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
+    if is_new and not perms.get('can_add'):
+        return _deny_json(include_success=True)
+    if not is_new and not perms.get('can_edit'):
+        return _deny_json(include_success=True)
     data['party_type'] = PARTY_TYPE
     row_id = va_utils.save_va(data, session.get('user_id'))
     return jsonify({'success': True, 'id': row_id})
@@ -126,7 +146,7 @@ def save_va():
 @login_required
 def delete_va():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
     va_utils.delete_va(request.json.get('id'))
     return jsonify({'success': True})

@@ -5,6 +5,7 @@ from database import get_user_permissions
 
 bp = Blueprint('FSAP01', __name__, template_folder='.')
 MODULE_CODE = 'FSAP01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
 
 
 def login_required(f):
@@ -22,6 +23,13 @@ def get_perms():
     return get_user_permissions(session.get('user_id'), MODULE_CODE)
 
 
+def _deny_json(include_ok=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_ok:
+        payload['ok'] = False
+    return jsonify(payload), 403
+
+
 @bp.route('/module/FSAP01/')
 @login_required
 def view():
@@ -34,6 +42,8 @@ def view():
 @bp.route('/api/module/FSAP01/sap-invoice-logs')
 @login_required
 def sap_invoice_logs():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     data, total = model.get_sap_invoice_logs(page, size)
@@ -43,6 +53,8 @@ def sap_invoice_logs():
 @bp.route('/api/module/FSAP01/sap-cn-logs')
 @login_required
 def sap_cn_logs():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     data, total = model.get_sap_cn_logs(page, size)
@@ -52,6 +64,8 @@ def sap_cn_logs():
 @bp.route('/api/module/FSAP01/gst-logs')
 @login_required
 def gst_logs():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     data, total = model.get_gst_logs(page, size)
@@ -63,6 +77,8 @@ def gst_logs():
 @bp.route('/api/module/FSAP01/callback-logs')
 @login_required
 def callback_logs():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     data, total = model.get_callback_logs(page, size)
@@ -72,6 +88,8 @@ def callback_logs():
 @bp.route('/api/module/FSAP01/outbound-logs')
 @login_required
 def outbound_logs():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     data, total = model.get_outbound_logs(page, size, request.args.get('type') or None)
@@ -81,6 +99,8 @@ def outbound_logs():
 @bp.route('/api/module/FSAP01/sap-queue')
 @login_required
 def sap_queue_list():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     data, total = model.get_sap_queue(page, size, request.args.get('status') or None)
@@ -91,8 +111,9 @@ def sap_queue_list():
 @login_required
 def sap_queue_manual_send():
     """One-shot re-attempt of a queued/failed SAP posting."""
-    if not get_perms().get('can_edit'):
-        return jsonify({'ok': False, 'error': 'No permission'}), 403
+    perms = get_perms()
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_ok=True)
     queue_id = (request.json or {}).get('queue_id')
     if not queue_id:
         return jsonify({'ok': False, 'error': 'queue_id required'}), 400
@@ -107,8 +128,8 @@ def sap_queue_manual_send():
 def staging_push():
     """Write invoice data into invoice_sap_staging (processing_status = 'N')."""
     perms = get_perms()
-    if not perms.get('can_add'):
-        return jsonify({'ok': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_add'):
+        return _deny_json(include_ok=True)
 
     invoice_id = (request.json or {}).get('invoice_id')
     if not invoice_id:
@@ -123,6 +144,9 @@ def staging_push():
 @login_required
 def staging_sync():
     """Read SAP response back from staging and update invoice_header."""
+    perms = get_perms()
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_ok=True)
     invoice_id = (request.json or {}).get('invoice_id')
     if not invoice_id:
         return jsonify({'ok': False, 'error': 'invoice_id required'}), 400
@@ -135,6 +159,8 @@ def staging_sync():
 @login_required
 def staging_rows(invoice_id):
     """Return all staging rows for a specific invoice (for debug/audit)."""
+    if not get_perms().get('can_read'):
+        return _deny_json()
     rows = model.get_staging_rows_for_invoice(invoice_id)
     return jsonify({'data': rows, 'total': len(rows)})
 
@@ -143,6 +169,8 @@ def staging_rows(invoice_id):
 @login_required
 def staging_list():
     """Paginated list of all staging rows with optional status filter."""
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page   = int(request.args.get('page', 1))
     size   = int(request.args.get('size', 50))
     status = request.args.get('status') or None

@@ -5,6 +5,13 @@ from database import get_user_permissions
 
 bp = Blueprint('VDAT01', __name__, template_folder='.')
 MODULE_CODE = 'VDAT01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
 
 def login_required(f):
     @wraps(f)
@@ -30,6 +37,8 @@ def view():
 @bp.route('/api/module/VDAT01/data')
 @login_required
 def get_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     rows = model.get_all()
     return jsonify({'data': rows, 'last_page': 1, 'total': len(rows)})
 
@@ -44,11 +53,13 @@ def get_all():
 def save():
     perms = get_perms()
     data = request.json
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
     is_new = not data.get('id')
     if is_new and not perms.get('can_add'):
-        return jsonify({'error': 'No permission to add'}), 403
+        return _deny_json(include_success=True)
     if not is_new and not perms.get('can_edit'):
-        return jsonify({'error': 'No permission to edit'}), 403
+        return _deny_json(include_success=True)
     row_id = model.save(data)
     return jsonify({'id': row_id})
 
@@ -56,7 +67,7 @@ def save():
 @login_required
 def delete():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission to delete'}), 403
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
     model.delete(request.json['id'])
     return jsonify({'success': True})

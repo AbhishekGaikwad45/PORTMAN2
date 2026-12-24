@@ -10,6 +10,7 @@ log = logging.getLogger(__name__)
 
 bp = Blueprint('FDCN01', __name__, template_folder='.')
 MODULE_CODE = 'FDCN01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
 
 
 def login_required(f):
@@ -28,6 +29,13 @@ def get_perms():
     if not perms.get('can_read'):
         perms = get_user_permissions(session.get('user_id'), 'FIN01')
     return perms
+
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
 
 
 def _is_approver():
@@ -82,6 +90,8 @@ def doc_series_view():
 @bp.route('/module/FDCN01/print/<int:fdcn_id>')
 @login_required
 def print_view(fdcn_id):
+    if not get_perms().get('can_read'):
+        return render_template('no_access.html'), 403
     from database import get_db, get_cursor
 
     header = model.get_fdcn_by_id(fdcn_id)
@@ -141,6 +151,8 @@ def print_view(fdcn_id):
 @bp.route('/api/module/FDCN01/data')
 @login_required
 def get_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 20))
     status_filter = request.args.get('status') or None
@@ -152,6 +164,8 @@ def get_data():
 @bp.route('/api/module/FDCN01/detail/<int:fdcn_id>')
 @login_required
 def get_detail(fdcn_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     header = model.get_fdcn_by_id(fdcn_id)
     if not header:
         return jsonify({'error': 'Not found'}), 404
@@ -165,13 +179,15 @@ def get_detail(fdcn_id):
 @login_required
 def save():
     perms = get_perms()
-    data = request.json
+    data = request.json or {}
     is_new = not data.get('id')
 
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
     if is_new and not perms.get('can_add'):
-        return jsonify({'error': 'No permission to add'}), 403
+        return _deny_json(include_success=True)
     if not is_new and not perms.get('can_edit'):
-        return jsonify({'error': 'No permission to edit'}), 403
+        return _deny_json(include_success=True)
 
     header_data = data.get('header', data)
     lines_data = data.get('lines', [])
@@ -201,8 +217,8 @@ def save():
 @login_required
 def submit():
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
     fdcn_id = request.json.get('id')
     model.update_fdcn_status(fdcn_id, 'Pending Approval')
     return jsonify({'success': True})
@@ -211,8 +227,8 @@ def submit():
 @bp.route('/api/module/FDCN01/approve', methods=['POST'])
 @login_required
 def approve():
-    if not _is_approver():
-        return jsonify({'error': 'Only approver/admin can approve'}), 403
+    if not get_perms().get('can_read') or not _is_approver():
+        return _deny_json(include_success=True)
     fdcn_id = request.json.get('id')
     model.update_fdcn_status(fdcn_id, 'Approved', session.get('username'))
     return jsonify({'success': True})
@@ -221,8 +237,8 @@ def approve():
 @bp.route('/api/module/FDCN01/reject', methods=['POST'])
 @login_required
 def reject():
-    if not _is_approver():
-        return jsonify({'error': 'Only approver/admin can reject'}), 403
+    if not get_perms().get('can_read') or not _is_approver():
+        return _deny_json(include_success=True)
     fdcn_id = request.json.get('id')
     reason = request.json.get('reason', '')
     model.update_fdcn_status(fdcn_id, 'Rejected', rejection_reason=reason)
@@ -233,8 +249,8 @@ def reject():
 @login_required
 def delete():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission to delete'}), 403
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
     fdcn_id = request.json.get('id')
     header = model.get_fdcn_by_id(fdcn_id)
     if header and header.get('doc_status') not in ('Draft', 'Rejected'):
@@ -248,6 +264,8 @@ def delete():
 @bp.route('/api/module/FDCN01/customers/<path:customer_type>')
 @login_required
 def get_customers(customer_type):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     rows = model.get_customers_for_billing(customer_type)
     return jsonify(rows)
 
@@ -255,6 +273,8 @@ def get_customers(customer_type):
 @bp.route('/api/module/FDCN01/invoices/<path:customer_type>/<int:customer_id>')
 @login_required
 def get_invoices(customer_type, customer_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     rows = model.get_invoices_for_customer(customer_type, customer_id)
     return jsonify(rows)
 
@@ -263,6 +283,8 @@ def get_invoices(customer_type, customer_id):
 @login_required
 def get_invoice_lines():
     """Accept multiple invoice IDs and return all lines with service_type_id."""
+    if not get_perms().get('can_read'):
+        return _deny_json()
     invoice_ids = request.json.get('invoice_ids', [])
     if not invoice_ids:
         return jsonify([])
@@ -273,6 +295,8 @@ def get_invoice_lines():
 @bp.route('/api/module/FDCN01/agreements/<path:customer_type>/<int:customer_id>')
 @login_required
 def get_agreements(customer_type, customer_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     rows = model.get_customer_agreements(customer_type, customer_id)
     return jsonify(rows)
 
@@ -280,6 +304,8 @@ def get_agreements(customer_type, customer_id):
 @bp.route('/api/module/FDCN01/agreement-rates/<int:agreement_id>')
 @login_required
 def get_agreement_rates(agreement_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     rows = model.get_agreement_rates(agreement_id)
     return jsonify(rows)
 
@@ -289,6 +315,8 @@ def get_agreement_rates(agreement_id):
 @bp.route('/api/module/FDCN01/doc-series/data')
 @login_required
 def doc_series_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     return jsonify(model.get_doc_series_list())
 
 
@@ -296,8 +324,8 @@ def doc_series_data():
 @login_required
 def doc_series_save():
     perms = get_perms()
-    if not perms.get('can_add') and not perms.get('can_edit'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or (not perms.get('can_add') and not perms.get('can_edit')):
+        return _deny_json(include_success=True)
     ds_id = model.save_doc_series(request.json)
     return jsonify({'success': True, 'id': ds_id})
 
@@ -306,8 +334,8 @@ def doc_series_save():
 @login_required
 def doc_series_delete():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
     model.delete_doc_series(request.json.get('id'))
     return jsonify({'success': True})
 
@@ -318,8 +346,8 @@ def doc_series_delete():
 @login_required
 def post_sap():
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'success': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
 
     fdcn_id = request.json.get('id')
     header = model.get_fdcn_by_id(fdcn_id)

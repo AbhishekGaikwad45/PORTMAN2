@@ -5,6 +5,7 @@ from database import get_user_permissions
 
 bp = Blueprint('INVDS01', __name__, template_folder='.')
 MODULE_CODE = 'INVDS01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
 
 def login_required(f):
     @wraps(f)
@@ -18,6 +19,12 @@ def get_perms():
     if session.get('is_admin'):
         return {'can_read': 1, 'can_add': 1, 'can_edit': 1, 'can_delete': 1}
     return get_user_permissions(session.get('user_id'), MODULE_CODE)
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
 
 @bp.route('/module/INVDS01/')
 @login_required
@@ -36,6 +43,8 @@ def _table():
 @bp.route('/api/module/INVDS01/data')
 @login_required
 def get_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 20))
     data, total = model.get_data(page, size, _table())
@@ -50,12 +59,14 @@ def get_all():
 @login_required
 def save():
     perms = get_perms()
-    data = request.json
+    data = request.json or {}
     is_new = not data.get('id')
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
     if is_new and not perms.get('can_add'):
-        return jsonify({'error': 'No permission to add'}), 403
+        return _deny_json(include_success=True)
     if not is_new and not perms.get('can_edit'):
-        return jsonify({'error': 'No permission to edit'}), 403
+        return _deny_json(include_success=True)
     try:
         row_id = model.save_data(data, _table())
     except ValueError as e:
@@ -66,7 +77,7 @@ def save():
 @login_required
 def delete():
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission to delete'}), 403
-    model.delete_data(request.json.get('id'), _table())
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
+    model.delete_data((request.json or {}).get('id'), _table())
     return jsonify({'success': True})

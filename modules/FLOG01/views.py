@@ -5,6 +5,7 @@ from database import get_user_permissions
 
 bp = Blueprint('FLOG01', __name__, template_folder='.')
 MODULE_CODE = 'FLOG01'
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
 
 
 def login_required(f):
@@ -22,6 +23,10 @@ def get_perms():
     return get_user_permissions(session.get('user_id'), MODULE_CODE)
 
 
+def _deny_json():
+    return jsonify({'error': ACCESS_DENIED_MESSAGE}), 403
+
+
 @bp.route('/module/FLOG01/')
 @login_required
 def view():
@@ -34,6 +39,8 @@ def view():
 @bp.route('/api/module/FLOG01/data')
 @login_required
 def get_data():
+    if not get_perms().get('can_read'):
+        return _deny_json()
     page = int(request.args.get('page', 1))
     size = int(request.args.get('size', 50))
     filters = {
@@ -49,6 +56,8 @@ def get_data():
 @bp.route('/api/module/FLOG01/detail/<int:log_id>')
 @login_required
 def get_detail(log_id):
+    if not get_perms().get('can_read'):
+        return _deny_json()
     log = model.get_log_detail(log_id)
     if not log:
         return jsonify({'error': 'Not found'}), 404
