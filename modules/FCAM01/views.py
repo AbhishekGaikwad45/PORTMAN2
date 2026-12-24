@@ -9,6 +9,21 @@ from modules.FCRM01 import model as fcrm_model
 from modules.VCG01 import model as vcg_model
 from mail_service import notify_module_approver, get_module_approver_info, build_approval_mail_html
 
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
+
+
+def get_perms():
+    if session.get('is_admin'):
+        return {'can_read': 1, 'can_add': 1, 'can_edit': 1, 'can_delete': 1}
+    return get_user_permissions(session['user_id'], 'FCAM01')
+
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
+
 
 def _queue_agreement_approval_request(agreement_id, agreement_code, customer_name, agreement_name):
     info = get_module_approver_info('FCAM01')
@@ -40,7 +55,9 @@ def index():
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
+    perms = get_perms()
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
     page = int(request.args.get('page', 1))
     data, total = model.get_agreement_data(page)
 
@@ -58,7 +75,9 @@ def entry(agreement_id=None):
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
+    perms = get_perms()
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
 
     # Get master data
     # ponytail: size=100000 = "all rows"; paginate the dropdown if masters ever get huge
@@ -99,15 +118,17 @@ def entry(agreement_id=None):
 @bp.route('/api/module/FCAM01/save-header', methods=['POST'])
 def save_header():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
-    data = request.json
+    perms = get_perms()
+    data = request.json or {}
 
-    if data.get('id') and not perms['can_edit']:
-        return jsonify({'success': False, 'error': 'No edit permission'})
-    if not data.get('id') and not perms['can_add']:
-        return jsonify({'success': False, 'error': 'No add permission'})
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
+    if data.get('id') and not perms.get('can_edit'):
+        return _deny_json(include_success=True)
+    if not data.get('id') and not perms.get('can_add'):
+        return _deny_json(include_success=True)
 
     # A blank "Valid To" means open-ended: store NULL, not '' (which sorts
     # before every date and made the agreement look expired to rate lookups).
@@ -144,11 +165,11 @@ def save_header():
 @bp.route('/api/module/FCAM01/save-line', methods=['POST'])
 def save_line():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
-    if not perms['can_add'] and not perms['can_edit']:
-        return jsonify({'success': False, 'error': 'No permission'})
+    perms = get_perms()
+    if not perms.get('can_read') or (not perms.get('can_add') and not perms.get('can_edit')):
+        return _deny_json(include_success=True)
 
     data = request.json
     row_id = model.save_agreement_line(data)
@@ -158,11 +179,11 @@ def save_line():
 @bp.route('/api/module/FCAM01/save-lines-batch', methods=['POST'])
 def save_lines_batch():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
-    if not perms['can_add'] and not perms['can_edit']:
-        return jsonify({'success': False, 'error': 'No permission'})
+    perms = get_perms()
+    if not perms.get('can_read') or (not perms.get('can_add') and not perms.get('can_edit')):
+        return _deny_json(include_success=True)
 
     lines = request.json.get('lines', [])
     results = []
@@ -178,11 +199,11 @@ def save_lines_batch():
 @bp.route('/api/module/FCAM01/delete-line', methods=['POST'])
 def delete_line():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
-    if not perms['can_delete']:
-        return jsonify({'success': False, 'error': 'No delete permission'})
+    perms = get_perms()
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
 
     row_id = request.json.get('id')
     model.delete_agreement_line(row_id)
@@ -192,11 +213,11 @@ def delete_line():
 @bp.route('/api/module/FCAM01/delete-header', methods=['POST'])
 def delete_header():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FCAM01')
-    if not perms['can_delete']:
-        return jsonify({'success': False, 'error': 'No delete permission'})
+    perms = get_perms()
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
 
     row_id = request.json.get('id')
 
@@ -217,15 +238,16 @@ def delete_header():
 def approve():
     """Approve agreement - only approver or admin"""
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
+    perms = get_perms()
     config = get_module_config('FCAM01')
     user_id = session.get('user_id')
     is_approver = str(config.get('approver_id', '')) == str(user_id)
     is_admin = session.get('is_admin')
 
-    if not is_approver and not is_admin:
-        return jsonify({'success': False, 'error': 'Only approver or admin can approve agreements'})
+    if not perms.get('can_read') or (not is_approver and not is_admin):
+        return _deny_json(include_success=True)
 
     agreement_id = request.json.get('id')
     conn = get_db()

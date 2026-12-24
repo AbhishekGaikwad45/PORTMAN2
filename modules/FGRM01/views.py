@@ -3,12 +3,30 @@ from . import bp
 from . import model
 from database import get_user_permissions
 
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
+
+
+def get_perms():
+    if session.get('is_admin'):
+        return {'can_read': 1, 'can_add': 1, 'can_edit': 1, 'can_delete': 1}
+    return get_user_permissions(session['user_id'], 'FGRM01')
+
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
+
+
 @bp.route('/module/FGRM01/')
 def index():
     if 'user_id' not in session:
         return redirect(url_for('login'))
 
-    perms = get_user_permissions(session['user_id'], 'FGRM01')
+    perms = get_perms()
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
     page = int(request.args.get('page', 1))
     data, total = model.get_gst_rate_data(page)
 
@@ -23,15 +41,17 @@ def index():
 @bp.route('/api/module/FGRM01/save', methods=['POST'])
 def save():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FGRM01')
-    data = request.json
+    perms = get_perms()
+    data = request.json or {}
 
-    if data.get('id') and not perms['can_edit']:
-        return jsonify({'success': False, 'error': 'No edit permission'})
-    if not data.get('id') and not perms['can_add']:
-        return jsonify({'success': False, 'error': 'No add permission'})
+    if not perms.get('can_read'):
+        return _deny_json(include_success=True)
+    if data.get('id') and not perms.get('can_edit'):
+        return _deny_json(include_success=True)
+    if not data.get('id') and not perms.get('can_add'):
+        return _deny_json(include_success=True)
 
     data['created_by'] = session.get('username')
     row_id = model.save_gst_rate(data)
@@ -41,12 +61,12 @@ def save():
 @bp.route('/api/module/FGRM01/delete', methods=['POST'])
 def delete():
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
-    perms = get_user_permissions(session['user_id'], 'FGRM01')
-    if not perms['can_delete']:
-        return jsonify({'success': False, 'error': 'No delete permission'})
+    perms = get_perms()
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
 
-    row_id = request.json.get('id')
+    row_id = (request.json or {}).get('id')
     model.delete_gst_rate(row_id)
     return jsonify({'success': True})

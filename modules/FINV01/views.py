@@ -116,6 +116,9 @@ def _parse_datetime(value):
     return None
 
 
+ACCESS_DENIED_MESSAGE = 'Access Denied. You do not have permission to access this module.'
+
+
 def get_perms():
     if session.get('is_admin'):
         return {'can_read': 1, 'can_add': 1, 'can_edit': 1, 'can_delete': 1}
@@ -124,6 +127,13 @@ def get_perms():
     if not perms.get('can_read'):
         perms = get_user_permissions(session.get('user_id'), 'FIN01')
     return perms
+
+
+def _deny_json(include_success=False):
+    payload = {'error': ACCESS_DENIED_MESSAGE}
+    if include_success:
+        payload['success'] = False
+    return jsonify(payload), 403
 
 
 # ===== Invoice List =====
@@ -139,6 +149,8 @@ def doc_series_page():
     if 'user_id' not in session:
         return redirect(url_for('login'))
     perms = get_perms()
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
     return render_template('finv01_doc_series.html',
                            perms=perms,
                            username=session.get('username'),
@@ -152,6 +164,8 @@ def invoices():
         return redirect(url_for('login'))
 
     perms = get_perms()
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
     page = int(request.args.get('page', 1))
     status_filter = request.args.get('status')
     data, total = model.get_invoice_data(page, status_filter=status_filter)
@@ -193,6 +207,8 @@ def generate_invoice():
         return redirect(url_for('login'))
 
     perms = get_perms()
+    if not perms.get('can_read'):
+        return render_template('no_access.html'), 403
 
     # Get all approved bills not yet invoiced
     approved_bills, _ = model.get_bill_data(page=1, size=1000, status_filter='Approved')
@@ -385,11 +401,11 @@ def create_invoice_record(customer_type, customer_id, bill_ids, created_by, over
 def create_invoice():
     """Create invoice from selected bills"""
     if 'user_id' not in session:
-        return jsonify({'success': False, 'error': 'Not logged in'})
+        return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
     perms = get_perms()
-    if not perms.get('can_add'):
-        return jsonify({'success': False, 'error': 'No permission'})
+    if not perms.get('can_read') or not perms.get('can_add'):
+        return _deny_json(include_success=True)
 
     data = request.json or {}
     bill_ids = data.get('bill_ids', [])
@@ -433,6 +449,8 @@ def get_bill_lines_api(bill_id):
     """Get bill lines for expand in invoice generation page"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
     lines = model.get_bill_lines(bill_id)
     return jsonify({'lines': lines})
 
@@ -1018,6 +1036,8 @@ def export_gstr1_b2b():
     """Export selected invoices as GSTR-1 B2B JSON"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
 
     from datetime import datetime
     data = request.json
@@ -1090,8 +1110,8 @@ def retry_sap():
         return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'success': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
 
     invoice_id = request.json.get('invoice_id')
     invoice = model.get_invoice_by_id(invoice_id)
@@ -1131,8 +1151,8 @@ def cancel_invoice_sap():
         return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'success': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
 
     invoice_id = request.json.get('invoice_id')
     invoice = model.get_invoice_by_id(invoice_id)
@@ -1194,8 +1214,8 @@ def create_cancellation_cn():
         return jsonify({'success': False, 'error': 'Not logged in'}), 401
 
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'success': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
 
     invoice_id = request.json.get('invoice_id')
     invoice = model.get_invoice_by_id(invoice_id)
@@ -1251,8 +1271,8 @@ def sap_queue_manual_send():
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': 'Not logged in'}), 401
     perms = get_perms()
-    if not perms.get('can_edit'):
-        return jsonify({'success': False, 'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_edit'):
+        return _deny_json(include_success=True)
 
     data = request.json or {}
     queue_id = data.get('queue_id')
@@ -1371,6 +1391,8 @@ def export_sap_json(invoice_id):
     """Export SAP payload JSON for an invoice (posting + cancellation samples)"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
 
     invoice = model.get_invoice_by_id(invoice_id)
     if not invoice:
@@ -1413,6 +1435,8 @@ def get_customer_bank(customer_type, customer_id):
     """Return full billing details + virtual bank accounts from customer_virtual_accounts"""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
     conn = get_db()
     cur = get_cursor(conn)
     try:
@@ -1443,6 +1467,8 @@ def get_bill_vessel_details(bill_id):
     Collects ALL linked sources and concatenates unique values with commas."""
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
     conn = get_db()
     cur = get_cursor(conn)
     result = {}
@@ -1589,6 +1615,8 @@ def _ensure_invoice_doc_series(cur):
 def get_doc_series():
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
     conn = get_db()
     cur = get_cursor(conn)
     _ensure_invoice_doc_series(cur)
@@ -1604,8 +1632,8 @@ def save_doc_series():
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
     perms = get_perms()
-    if not perms.get('can_edit') and not perms.get('can_add'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or (not perms.get('can_edit') and not perms.get('can_add')):
+        return _deny_json(include_success=True)
     data = request.json
     conn = get_db()
     cur = get_cursor(conn)
@@ -1631,8 +1659,8 @@ def delete_doc_series():
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
     perms = get_perms()
-    if not perms.get('can_delete'):
-        return jsonify({'error': 'No permission'}), 403
+    if not perms.get('can_read') or not perms.get('can_delete'):
+        return _deny_json(include_success=True)
     row_id = request.json.get('id')
     conn = get_db()
     cur = get_cursor(conn)
@@ -1648,6 +1676,8 @@ def delete_doc_series():
 def get_port_config():
     if 'user_id' not in session:
         return jsonify({'error': 'Not logged in'}), 401
+    if not get_perms().get('can_read'):
+        return _deny_json()
     config = get_module_config('FIN01')
     conn = get_db()
     cur = get_cursor(conn)

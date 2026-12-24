@@ -146,6 +146,9 @@ from modules.PLM01 import bp as plm01_bp, MODULE_INFO as plm01_info
 from modules.PLTM01 import bp as pltm01_bp, MODULE_INFO as pltm01_info
 from modules.TKM01 import bp as tkm01_bp, MODULE_INFO as tkm01_info
 from modules.EV01 import bp as ev01_bp, MODULE_INFO as ev01_info
+from modules.VDAT01 import bp as vdat01_bp, MODULE_INFO as vdat01_info
+from modules.VHM01 import bp as vhm01_bp, MODULE_INFO as vhm01_info
+from modules.VIEM01 import bp as viem01_bp, MODULE_INFO as viem01_info
 
 # Register existing modules
 register_module(vc01_info['code'], vc01_info['name'], vc01_bp)
@@ -206,6 +209,9 @@ register_module(plm01_info['code'], plm01_info['name'], plm01_bp)
 register_module(pltm01_info['code'], pltm01_info['name'], pltm01_bp)
 register_module(tkm01_info['code'], tkm01_info['name'], tkm01_bp)
 register_module(ev01_info['code'], ev01_info['name'], ev01_bp)
+register_module(vdat01_info['code'], vdat01_info['name'], vdat01_bp)
+register_module(vhm01_info['code'], vhm01_info['name'], vhm01_bp)
+register_module(viem01_info['code'], viem01_info['name'], viem01_bp)
 
 # SAP inbound callback (token-auth webhook: SAP posts IRN/status back here)
 import sap_inbound
