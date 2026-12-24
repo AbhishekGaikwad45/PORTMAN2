@@ -292,10 +292,19 @@ def _fetch_live_data(cur, start_dt, end_dt, masters):
             ves.doc_num AS vessel_doc_num
         FROM ldud_header lh
         JOIN vcn_header vh ON vh.id = lh.vcn_id
-        LEFT JOIN vessels ves ON (
-            ves.doc_num = split_part(COALESCE(vh.vessel_master_doc, ''), '/', 1)
-            OR UPPER(REPLACE(TRIM(ves.vessel_name), 'MT ', '')) = UPPER(REPLACE(TRIM(vh.vessel_name), 'MT ', ''))
-        )
+        LEFT JOIN LATERAL (
+            SELECT ves.nationality, ves.doc_num
+            FROM vessels ves
+            WHERE ves.doc_num = split_part(COALESCE(vh.vessel_master_doc, ''), '/', 1)
+               OR UPPER(REPLACE(TRIM(ves.vessel_name), 'MT ', '')) = UPPER(REPLACE(TRIM(vh.vessel_name), 'MT ', ''))
+            ORDER BY
+                CASE
+                    WHEN ves.doc_num = split_part(COALESCE(vh.vessel_master_doc, ''), '/', 1) THEN 0
+                    ELSE 1
+                END,
+                ves.id
+            LIMIT 1
+        ) ves ON TRUE
         WHERE COALESCE(lh.is_deleted, FALSE) = FALSE
           AND (
               (lh.cast_off_datetime IS NOT NULL AND NULLIF(TRIM(lh.cast_off_datetime), '') IS NOT NULL)
@@ -317,6 +326,8 @@ def _fetch_live_data(cur, start_dt, end_dt, masters):
             continue
 
         ldud_id = vc['ldud_id']
+        if ldud_id in seen_calls:
+            continue
         seen_calls.add(ldud_id)
 
         cast_off_date = dt_val.strftime('%d-%m-%Y')
@@ -467,6 +478,7 @@ def _fetch_legacy_data(cur, fin_year, month, start_dt, end_dt, masters):
     all_vessels = cur.fetchall()
 
     records = []
+    seen_hist_vcns = set()
     for mvm in all_vessels:
         dt_val = _parse_dt(mvm['cast_off']) or _parse_dt(mvm['sail_cast_off']) or _parse_dt(mvm['cargo_completion'])
         if dt_val:
@@ -483,7 +495,14 @@ def _fetch_legacy_data(cur, fin_year, month, start_dt, end_dt, masters):
             cast_off_date = 'Missing Cast-Off Date'
             cast_off_time = ''
 
-        vcn_num = (mvm['vcn_no'] or '').strip() or 'Missing VCN'
+        raw_vcn_no = (mvm['vcn_no'] or '').strip()
+        if raw_vcn_no:
+            vcn_key = raw_vcn_no.upper()
+            if vcn_key in seen_hist_vcns:
+                continue
+            seen_hist_vcns.add(vcn_key)
+
+        vcn_num = raw_vcn_no or 'Missing VCN'
         vessel_name = (mvm['vessel_name'] or '').strip() or 'Missing Vessel'
         agent_name = (mvm['agent'] or '').strip()
         run_type = (mvm['overseas_coastal'] or '').strip()
@@ -508,8 +527,9 @@ def _fetch_legacy_data(cur, fin_year, month, start_dt, end_dt, masters):
                 payment_by
             FROM mis_history
             WHERE vcn_no = %s
+              AND (fin_year IS NULL OR TRIM(fin_year) = '' OR fin_year = %s)
             ORDER BY id
-        """, [vcn_num])
+        """, [vcn_num, fin_year])
         hist_parcels = cur.fetchall()
 
         if hist_parcels:
@@ -1450,33 +1470,40 @@ def get_detailed_analytics_data(
             JOIN vcn_header vh
                 ON vh.id = lh.vcn_id
 
-            LEFT JOIN vessels ves
-                ON (
-                    ves.doc_num =
+            LEFT JOIN LATERAL (
+                SELECT
+                    ves.nationality
+                FROM vessels ves
+                WHERE ves.doc_num =
                         split_part(
                             COALESCE(vh.vessel_master_doc, ''),
                             '/',
                             1
                         )
-
-                    OR
-
-                    UPPER(
+                   OR UPPER(
                         REPLACE(
                             TRIM(ves.vessel_name),
                             'MT ',
                             ''
                         )
-                    )
-                    =
-                    UPPER(
+                      )
+                      =
+                      UPPER(
                         REPLACE(
                             TRIM(vh.vessel_name),
                             'MT ',
                             ''
                         )
-                    )
-                )
+                      )
+                ORDER BY
+                    CASE
+                        WHEN ves.doc_num = split_part(COALESCE(vh.vessel_master_doc, ''), '/', 1)
+                        THEN 0
+                        ELSE 1
+                    END,
+                    ves.id
+                LIMIT 1
+            ) ves ON TRUE
 
             JOIN ldud_parcel_ops po
                 ON po.ldud_id = lh.id
@@ -1509,6 +1536,7 @@ def get_detailed_analytics_data(
         """)
 
         live_rows = cur.fetchall()
+        seen_po_ids = set()
 
         # ---------------------------------------------------------------------
         # PROCESS LIVE DATA
@@ -1532,6 +1560,9 @@ def get_detailed_analytics_data(
                 continue
 
             po_id = r['po_id']
+            if po_id in seen_po_ids:
+                continue
+            seen_po_ids.add(po_id)
 
             # -----------------------------------------------------------------
             # OPERATION TYPE
@@ -2077,6 +2108,8 @@ def get_detailed_analytics_data(
         cur.execute("""
             SELECT
 
+                mh.id AS mh_id,
+                mvm.vcn_no AS mvm_vcn_no,
                 COALESCE(mh.terminal, mvm.unloading_terminal) AS terminal,
                 COALESCE(mh.cargo_name, mh.cargo_type, mvm.cargo) AS cargo_name,
                 mh.cargo_type,
@@ -2101,17 +2134,30 @@ def get_detailed_analytics_data(
 
             LEFT JOIN mis_history mh
                 ON mh.vcn_no = mvm.vcn_no
+               AND (mh.fin_year IS NULL OR TRIM(mh.fin_year) = '' OR mh.fin_year = mvm.fin_year)
 
             WHERE mvm.fin_year = %s
 
         """, [fin_year])
 
         hist_rows = cur.fetchall()
+        seen_mh_ids = set()
+        seen_mvm_vcns = set()
 
         # ---------------------------------------------------------------------
         # PROCESS HISTORICAL DATA
         # ---------------------------------------------------------------------
         for h in hist_rows:
+            mh_id = h.get('mh_id')
+            mvm_vcn = (h.get('mvm_vcn_no') or '').strip().upper()
+            if mh_id is not None:
+                if mh_id in seen_mh_ids:
+                    continue
+                seen_mh_ids.add(mh_id)
+            elif mvm_vcn:
+                if mvm_vcn in seen_mvm_vcns:
+                    continue
+                seen_mvm_vcns.add(mvm_vcn)
 
             dt_val = (
                 _parse_dt(h['cast_off'])
@@ -3926,8 +3972,21 @@ def _generate_analytics_excel(data: dict, wb: Workbook = None) -> Workbook:
                     mvm.sail_cast_off,
                     mvm.month
                 FROM mis_history mh
-                LEFT JOIN mis_vessel_master mvm
-                    ON mvm.vcn_no = mh.vcn_no
+                LEFT JOIN LATERAL (
+                    SELECT
+                        mvm.vessel_name,
+                        mvm.unload_pipeline,
+                        mvm.ops_commenced,
+                        mvm.cargo_completion,
+                        mvm.cast_off,
+                        mvm.sail_cast_off,
+                        mvm.month
+                    FROM mis_vessel_master mvm
+                    WHERE mvm.vcn_no = mh.vcn_no
+                      AND (mvm.fin_year IS NULL OR TRIM(mvm.fin_year) = '' OR mvm.fin_year = mh.fin_year)
+                    ORDER BY mvm.id
+                    LIMIT 1
+                ) mvm ON TRUE
                 WHERE mh.fin_year = %s
             """, [fin_year_meta])
 
